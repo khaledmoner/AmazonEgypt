@@ -19,3 +19,10 @@ All posts target **one** channel (`TELEGRAM_DESTINATION`), initially **@EgyptDea
 **Trial safety:** The destination is read exclusively from the required Railway `TELEGRAM_DESTINATION` variable; it is intentionally not hardcoded in Python. Exactly one destination is used, with no round-robin. The bot must have Post Messages permission in @EgyptDeaIs; the user session reads sources only.
 
 **Important:** The Bot API publisher is independent from the source reader. Never expose `TELEGRAM_BOT_TOKEN` or `TELEGRAM_SESSION` in GitHub. Tested for Python syntax and static send-path routing only; end-to-end Telegram/Amazon delivery needs a live Railway trial.
+
+## Resale and duplicate rules
+
+- **No resale products**: New listings only; the source does not append Amazon Resale / used / renewed prices or links. API responses with only resale/used listings are skipped.
+- **Deduplication**: `PRODUCT_DEDUP_DAYS=30` by default. ASIN keys are shared across all four source channels, so the same product from another source is skipped within that window; multi-item posts check each item independently. Promotions also use the retention window.
+- **Persistent state is essential**: mount a Railway volume at `/data` and set `STATE_DIR=/data` in the service. The record is stored in `forwarder_eg_sent_today.json`; without a volume, redeploys can erase the history. Keep a single Railway replica.
+- **Changes take effect on new posts only**: previous Telegram posts aren't edited or removed. The default `AMAZON_PAGE_FALLBACK=0` is kept.
