@@ -1,0 +1,21 @@
+# Amazon Egypt Telegram forwarder — isolated channel
+
+Sources: `@beboexperience1`, `@epichardware`, `@Sal7lyEgypt`, `@deals_me`.
+
+All posts target **one** channel (`TELEGRAM_DESTINATION`), initially **@EgyptDeaIs** (trial channel) and use published affiliate tag **khaled0a2-21**. No round-robin, secondary destinations or old Noon footer.
+
+## Deploy on Railway
+
+1. Create a new private GitHub repository and upload these files. Do not upload `.env`, Telegram session files or `data/`.
+2. Create a **new Railway service**, connect this repository. Use Dockerfile builder.
+3. In Railway Variables, set all values from `.env.example` and set `TELEGRAM_DESTINATION=@EgyptDeaIs` for the trial, or use the channel numeric ID (`-100...`). Change only that Railway variable when moving to the production channel; redeploy/restart the service to apply it.
+4. Set `AMAZON_API_PARTNER_TAG` to the partner tag issued for this new Amazon API account. Published affiliate URLs use `khaled0a2-21` as requested.
+5. Create a Telegram bot through @BotFather, add it to the destination channel as administrator with **Post Messages** permission, and set its secret token in `TELEGRAM_BOT_TOKEN` on Railway. **All outgoing messages/photos are sent by this bot, not by a Telegram user account.**
+6. `TELEGRAM_SESSION` is a Telethon **user StringSession used ONLY to read source channels**. A bot token alone cannot read posts from arbitrary public channels unless it is an authorized participant with appropriate access. The read-only session account must have access to all four sources; it does NOT need to be admin on the destination. `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` are still required for the source reader. A numeric channel ID goes in `TELEGRAM_DESTINATION`, not `TELEGRAM_API_ID`.
+7. Run exactly one replica/worker per Telegram session. If persistent state across deploys is needed, mount a Railway volume and set `STATE_DIR` to its path.
+
+**Safety:** Startup fails if `TELEGRAM_DESTINATION` or `AMAZON_API_PARTNER_TAG` are missing. Do not reuse the old service's state volume or Telegram session without considering account/session conflicts. The code has only been syntax-checked here, not live-tested with Telegram or Amazon.
+
+**Trial safety:** The destination is read exclusively from the required Railway `TELEGRAM_DESTINATION` variable; it is intentionally not hardcoded in Python. Exactly one destination is used, with no round-robin. The bot must have Post Messages permission in @EgyptDeaIs; the user session reads sources only.
+
+**Important:** The Bot API publisher is independent from the source reader. Never expose `TELEGRAM_BOT_TOKEN` or `TELEGRAM_SESSION` in GitHub. Tested for Python syntax and static send-path routing only; end-to-end Telegram/Amazon delivery needs a live Railway trial.

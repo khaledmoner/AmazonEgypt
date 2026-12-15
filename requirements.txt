@@ -1,0 +1,6 @@
+telethon>=1.36,<2
+playwright>=1.50,<2
+requests>=2.31,<3
+Pillow>=10,<13
+dnspython>=2.6,<3
+pytz>=2024.1
