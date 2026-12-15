@@ -1,5 +1,5 @@
 """Amazon Egypt Telegram forwarder — new standalone single-destination channel.
-Sources: beboexperience1, epichardware, Sal7lyEgypt, deals_me, EgyptOffersHunter.
+Sources: beboexperience1, epichardware, Sal7lyEgypt, deals_me.
 Published affiliate tag: khaled0a2-21. No round robin or legacy footer.
 """
 import sys as _sys
@@ -857,7 +857,6 @@ SOURCES = {
     "@epichardware":   {"tag": "khaled0a2-21", "screenshot": True},
     "@Sal7lyEgypt":    {"tag": "khaled0a2-21", "screenshot": True},
     "@deals_me":       {"tag": "khaled0a2-21", "screenshot": True},
-    "@EgyptOffersHunter": {"tag": "khaled0a2-21", "screenshot": True},
 }
 # نبني جداول مساعدة بالـ lowercase للمقارنة
 SOURCE_TAGS = {k.lstrip("@").lower(): "khaled0a2-21" for k, v in SOURCES.items()}
@@ -884,7 +883,7 @@ PASSTHROUGH_SOURCES = set()
 # قنوات بناخد منها بس في نافذة وقت معيّنة (بتوقيت مصر)
 # المفتاح = اسم القناة lowercase، القيمة = (ساعة البداية, ساعة النهاية) بنظام 24
 # مثال: (20, 24) يعني من 8 مساءً لـ 12 منتصف الليل
-TIME_WINDOW_SOURCES = {}  # All five sources monitored continuously
+TIME_WINDOW_SOURCES = {}  # All four sources monitored continuously
 def _egypt_hour():
     """الساعة الحالية بتوقيت مصر (بيتعامل مع التوقيت الصيفي تلقائياً)"""
     import datetime as _dtmod
@@ -3459,7 +3458,7 @@ async def handler(event):
         dedup_base = f"msg:{uname}:{msg.id}"
     # القنوات الهدف:
     #  - لو المصدر في SOURCE_TARGETS → قنواته المحددة بس (زي دينا → حلا + ملوك)
-    #  - غير كده: EgyptOffersHunter (+ هالة لو في HALA_ALLOWED_SOURCES)
+    #  - غير كده: قناة النشر المحددة في Railway فقط
     if uname in SOURCE_TARGETS:
         channels = list(SOURCE_TARGETS[uname])
     else:
