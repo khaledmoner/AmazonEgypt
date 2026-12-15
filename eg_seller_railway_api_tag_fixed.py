@@ -1,5 +1,5 @@
 """Amazon Egypt Telegram forwarder — new standalone single-destination channel.
-Sources: beboexperience1, epichardware, Sal7lyEgypt, deals_me.
+Sources: beboexperience1, epichardware, Sal7lyEgypt, deals_me, EgyptOffersHunter.
 Published affiliate tag: khaled0a2-21. No round robin or legacy footer.
 """
 import sys as _sys
@@ -857,6 +857,7 @@ SOURCES = {
     "@epichardware":   {"tag": "khaled0a2-21", "screenshot": True},
     "@Sal7lyEgypt":    {"tag": "khaled0a2-21", "screenshot": True},
     "@deals_me":       {"tag": "khaled0a2-21", "screenshot": True},
+    "@EgyptOffersHunter": {"tag": "khaled0a2-21", "screenshot": True},
 }
 # نبني جداول مساعدة بالـ lowercase للمقارنة
 SOURCE_TAGS = {k.lstrip("@").lower(): "khaled0a2-21" for k, v in SOURCES.items()}
@@ -883,7 +884,7 @@ PASSTHROUGH_SOURCES = set()
 # قنوات بناخد منها بس في نافذة وقت معيّنة (بتوقيت مصر)
 # المفتاح = اسم القناة lowercase، القيمة = (ساعة البداية, ساعة النهاية) بنظام 24
 # مثال: (20, 24) يعني من 8 مساءً لـ 12 منتصف الليل
-TIME_WINDOW_SOURCES = {}  # All four sources monitored continuously
+TIME_WINDOW_SOURCES = {}  # All five sources monitored continuously
 def _egypt_hour():
     """الساعة الحالية بتوقيت مصر (بيتعامل مع التوقيت الصيفي تلقائياً)"""
     import datetime as _dtmod
@@ -3845,7 +3846,7 @@ SUBST_TO_ORIGINAL = {}    # {"@NewChannel": "@OriginalChannel"} — نعامل �
 FIRST_FOUR = []
 
 def _ask_active_sources():
-    """New deployment runs with all four configured sources, no interactive prompts."""
+    """New deployment runs with all configured sources, no interactive prompts."""
     global ACTIVE_SOURCES, MIRROR_HUNTER_TO_MELOOK
     ACTIVE_SOURCES = {k.lstrip('@').lower() for k in SOURCES}
     MIRROR_HUNTER_TO_MELOOK = False
@@ -3912,6 +3913,8 @@ async def _register_source_handlers():
     if not valid:
         print("   ⚠️ No accessible source channels were resolved.", flush=True)
         return
+    print(f"📡 [LISTENING] NewMessage active on {len(valid)} source channel(s). "
+          "Only messages arriving AFTER listener registration are processed.", flush=True)
     client.add_event_handler(_watched_message_handler, events.NewMessage(chats=valid))
     client.add_event_handler(edit_handler, events.MessageEdited(chats=valid))
     if MIRROR_HUNTER_TO_MELOOK:
