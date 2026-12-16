@@ -3794,14 +3794,16 @@ async def handler(event):
             print(f"   📸 [{src_name}] (محمية) ASIN {asin} — بحاول آخد سكرين شوت...")
             shot = await get_clean_screenshot(asin, (data or {}).get("seller_id"))
         elif len(all_asins) > 1 and uname in BUILD_POST_SOURCES:
-            # بوست فيه كذا منتج → كارت لكل منتج مدموجين في صورة واحدة
-            # نمرّر (asin, smid البائع الأرخص) عشان الصورة تكون للبائع الأرخص الصح
+            # بوست مجمّع: ناخد سكرين شوت لأول منتج فقط،
+            # وباقي المنتجات تفضل مكتوبة في نفس البوست كنص عادي (وصف + سعر + لينك).
+            # ما بنعملش كروت/كولاج للمنتجات المتعددة.
             if multi_items:
-                shot_pairs = [(a, (d or {}).get("seller_id")) for a, d in multi_items]
+                first_asin, first_data = multi_items[0]
+                first_seller = (first_data or {}).get("seller_id")
             else:
-                shot_pairs = [(a, None) for a in all_asins[:5]]
-            print(f"   📸 [{src_name}] بوست متعدد — بجيب {len(shot_pairs)} كارت...")
-            shot = await get_multi_cards(shot_pairs)
+                first_asin, first_seller = all_asins[0], None
+            print(f"   📸 [{src_name}] بوست متعدد — سكرين شوت لأول منتج فقط: {first_asin}")
+            shot = await get_clean_screenshot(first_asin, first_seller)
         else:
             # بوست منتج واحد → سكرين شوت للمنتج (حتى لو النص الأصلي فيه كذا لينك)
             # لو أخدنا السكرين شوت بالفعل وقت بناء البوست، نعيد استخدامه (مانفتحش الصفحة تاني)
