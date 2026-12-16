@@ -2886,6 +2886,34 @@ def _amazon_host(url):
     except Exception:
         return False
 
+def _resolve_curl_shortlink(url):
+    """Bounded curl fallback for known affiliate shorteners that reject requests.
+
+    This matches a real GET with -L (not a HEAD request). Accept ONLY a
+    verified Amazon Egypt destination. Never shell-interpolate the URL.
+    """
+    import subprocess
+    host = (_urlparse(url).hostname or '').lower().rstrip('.')
+    if host not in ('sal7.ly', 'www.sal7.ly') or not _public_http_url(url):
+        return None
+    print(f'   🔁 [SHORTLINK] curl follow for {host}: {url[:90]}', flush=True)
+    try:
+        result = subprocess.run(
+            ['curl', '--location', '--silent', '--show-error',
+             '--max-time', '25', '--connect-timeout', '6', '--max-redirs', '8',
+             '--proto', '=http,https', '--proto-redir', '=http,https',
+             '--output', '/dev/null', '--write-out', '%{url_effective}',
+             '--', url],
+            capture_output=True, text=True, timeout=28, check=False)
+        final = result.stdout.strip()
+        if result.returncode == 0 and _amazon_host(final) and _public_http_url(final):
+            print(f'   ✅ [SHORTLINK] curl resolved Amazon destination: {final[:120]}', flush=True)
+            return final
+        print(f'   ⚠️ [SHORTLINK] curl failed: exit={result.returncode}; endpoint={final[:85]}; error={result.stderr[-100:]}', flush=True)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        print(f'   ⚠️ [SHORTLINK] curl unavailable: {type(e).__name__}: {str(e)[:90]}', flush=True)
+    return None
+
 def _resolve_any_url(url):
     url = _htmlmod.unescape(url.replace("\\://", "://").replace("\\/", "/").strip())
     if not _public_http_url(url):
@@ -2942,6 +2970,10 @@ def _resolve_any_url(url):
         if not _public_http_url(url):
             print(f"   ⚠️ [SHORTLINK] invalid destination: {original[:90]}", flush=True)
             return original
+        # sal7.ly sometimes gives requests a non-redirecting response even though
+        # the same link works with curl -L. Try that exact GET style before JS.
+        if not _amazon_host(url):
+            url = _resolve_curl_shortlink(original) or url
         # Some affiliate shorteners deliver the destination only after client-side JS.
         # Browser fallback is restricted to this observed domain, and the helper
         # will return ONLY an authenticated amazon.eg URL (never arbitrary sites).
@@ -2960,6 +2992,9 @@ def _resolve_any_url(url):
         return url
     except Exception as e:
         print(f"   ⚠️ فشل فك الرابط {original[:65]}: {type(e).__name__}: {str(e)[:65]}", flush=True)
+        result = _resolve_curl_shortlink(original)
+        if result:
+            return result
         if (_urlparse(original).hostname or '').lower().rstrip('.') in ('3rrood.com', 'www.3rrood.com') and _env_bool('SHORTLINK_BROWSER_FALLBACK', True):
             result = _resolve_shortlink_in_browser(original)
             if result:
@@ -3946,21 +3981,123 @@ async def edit_handler(event):
 # loop يعيد الاتصال تلقائياً لو انقطع (بدل ما البوت يقف ويحتاج restart يدوي)
 # ملحوظة: الحلقة دي تحت __main__ عشان لو ملف تاني استورد البوت (زي متتبّع الأسعار)
 #         مايشغّلش البوت نفسه — بس ياخد الدوال والإعدادات
-async def _watched_message_handler(event):
-    """Bound a single message's processing time, including API/browser waits.
+# Per-message synchronization avoids a double send if NewMessage and the polling
+# safety net discover the same post at roughly the same time.
+_message_processing_lock = None
+_seen_source_messages = set()
+_SOURCE_CURSOR_PATH = DATA_DIR / "source_poll_cursors.json"
+_SOURCE_POLL_INTERVAL = max(30, int(os.getenv("SOURCE_POLL_INTERVAL_SECONDS", "60")))
+_SOURCE_INITIAL_HOURS = max(0, int(os.getenv("SOURCE_INITIAL_BACKFILL_HOURS", "12")))
+_SOURCE_INITIAL_LIMIT = max(1, int(os.getenv("SOURCE_INITIAL_BACKFILL_LIMIT", "15")))
+_SOURCE_POLL_LIMIT = max(10, int(os.getenv("SOURCE_POLL_LIMIT", "100")))
 
-    This is intentionally separate from the Telegram RPC watchdog: Telegram
-    may still respond even when an Amazon screenshot worker is wedged.
-    """
-    max_seconds = max(300, int(os.getenv("WATCHDOG_POST_TIMEOUT_SECONDS", "1200")))
-    if not SERVER_MODE or not _env_bool("WATCHDOG_ENABLED", True):
-        return await handler(event)
+
+def _source_poll_cursor_load():
     try:
-        return await asyncio.wait_for(handler(event), timeout=max_seconds)
-    except asyncio.TimeoutError:
-        print(f"🚨 [WATCHDOG] Message processing timed out after {max_seconds}s "
-              f"(chat={event.chat_id}, msg={event.message.id})", flush=True)
-        _watchdog_exit("Amazon/Telegram message processing timed out")
+        data = json.loads(_SOURCE_CURSOR_PATH.read_text(encoding="utf-8"))
+        return {str(k).lower(): int(v) for k, v in data.items() if int(v) >= 0}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"⚠️ [POLL] Cannot read saved cursors: {e}; starting bounded recovery", flush=True)
+        return {}
+
+
+def _source_poll_cursor_save(data):
+    tmp = _SOURCE_CURSOR_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, _SOURCE_CURSOR_PATH)
+
+
+async def _watched_message_handler(event):
+    """Serialize event and polling paths, keeping Amazon/API state consistent."""
+    global _message_processing_lock
+    if _message_processing_lock is None:
+        _message_processing_lock = asyncio.Lock()
+    key = (int(event.chat_id or 0), int(event.message.id))
+    async with _message_processing_lock:
+        if key in _seen_source_messages:
+            print(f"🔁 [POLL/EVENT] Already handled chat={key[0]} msg={key[1]}", flush=True)
+            return
+        max_seconds = max(300, int(os.getenv("WATCHDOG_POST_TIMEOUT_SECONDS", "1200")))
+        try:
+            if SERVER_MODE and _env_bool("WATCHDOG_ENABLED", True):
+                await asyncio.wait_for(handler(event), timeout=max_seconds)
+            else:
+                await handler(event)
+        except asyncio.TimeoutError:
+            print(f"🚨 [WATCHDOG] Processing timeout chat={key[0]} msg={key[1]}", flush=True)
+            _watchdog_exit("Amazon/Telegram message processing timed out")
+            raise
+        # Only mark an event after handler returns. Existing ASIN dedup continues
+        # to block duplicate product publication across sources and restarts.
+        _seen_source_messages.add(key)
+        if len(_seen_source_messages) > 4000:
+            _seen_source_messages.clear()
+
+
+class _PolledMessageEvent:
+    """Minimal Telethon Event interface expected by the existing handler."""
+    def __init__(self, message, chat):
+        self.message = message
+        self.chat = chat
+        self.chat_id = message.chat_id
+
+    async def get_chat(self):
+        return self.chat
+
+
+async def _poll_source_messages(source_peers):
+    """Check source history as backup when Telegram push updates are missed.
+
+    Saves a per-source cursor on the Railway volume; first run processes only a
+    bounded recent window, then proceeds oldest first. No catch-up duplicates.
+    """
+    import datetime as _dt
+    cursors = _source_poll_cursor_load()
+    print(f"📡 [POLL] Started: every {_SOURCE_POLL_INTERVAL}s; "
+          f"initial recovery {_SOURCE_INITIAL_HOURS}h / {_SOURCE_INITIAL_LIMIT} posts per source; "
+          f"cursor_file={_SOURCE_CURSOR_PATH}", flush=True)
+    while True:
+        for username, peer in source_peers.items():
+            try:
+                cursor = cursors.get(username)
+                if cursor is None:
+                    # First launch after this feature: recover recent missed posts
+                    # rather than silently baseline to 'now'.
+                    recent = [m async for m in client.iter_messages(peer, limit=max(_SOURCE_INITIAL_LIMIT * 4, 40))]
+                    oldest_allowed = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=_SOURCE_INITIAL_HOURS)
+                    selected = [m for m in recent if m.date and m.date >= oldest_allowed]
+                    selected = list(reversed(selected[:_SOURCE_INITIAL_LIMIT]))
+                    if not selected:
+                        newest = recent[0].id if recent else 0
+                        cursors[username] = newest
+                        _source_poll_cursor_save(cursors)
+                        print(f"📡 [POLL] @{username}: baseline message={newest}; no recent posts", flush=True)
+                        continue
+                    print(f"📡 [POLL] @{username}: initial recovery {len(selected)} posts", flush=True)
+                else:
+                    selected = [m async for m in client.iter_messages(peer, min_id=cursor, reverse=True, limit=_SOURCE_POLL_LIMIT)]
+                    if len(selected) >= _SOURCE_POLL_LIMIT:
+                        print(f"⚠️ [POLL] @{username}: batch reached limit {_SOURCE_POLL_LIMIT}; "
+                              "further posts will be caught next cycle", flush=True)
+                chat = await client.get_entity(peer)
+                for msg in selected:
+                    # Save cursors after every message, including service/empty posts.
+                    if getattr(msg, "action", None) is None and (msg.message or msg.media):
+                        print(f"📥 [POLL] @{username}: checking message_id={msg.id}", flush=True)
+                        await _watched_message_handler(_PolledMessageEvent(msg, chat))
+                    cursors[username] = max(cursors.get(username, 0), msg.id)
+                    _source_poll_cursor_save(cursors)
+                if selected:
+                    print(f"✅ [POLL] @{username}: scanned={len(selected)} cursor={cursors[username]}", flush=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"⚠️ [POLL] @{username}: {type(exc).__name__}: {str(exc)[:250]}", flush=True)
+                # Cursor intentionally unchanged for failed messages.
+        await asyncio.sleep(_SOURCE_POLL_INTERVAL)
+
 
 async def _register_source_handlers():
     """Validate subscribed source channels before attaching listeners.
@@ -3968,6 +4105,7 @@ async def _register_source_handlers():
     An unavailable/renamed username must not break all incoming updates.
     """
     valid = []
+    polling_peers = {}
     for ch in list(SOURCES) + list(SUBSTITUTE_SOURCES):
         key = ch.lstrip("@").lower()
         if key not in ACTIVE_SOURCES and ch not in SUBSTITUTE_SOURCES:
@@ -3975,16 +4113,18 @@ async def _register_source_handlers():
         try:
             peer = await client.get_input_entity(ch)
             valid.append(peer)
+            polling_peers[key] = peer
             print(f"   ✅ Source ready: {ch}", flush=True)
         except Exception as exc:
             print(f"   ⚠️ Skipping unavailable source {ch}: {exc}", flush=True)
     if not valid:
         print("   ⚠️ No accessible source channels were resolved.", flush=True)
-        return
+        return {}
     client.add_event_handler(_watched_message_handler, events.NewMessage(chats=valid))
     client.add_event_handler(edit_handler, events.MessageEdited(chats=valid))
     if MIRROR_HUNTER_TO_MELOOK:
         print("   📢 Hunter RR enabled: Melook (khaled0a2-21) → Hala (khaled0a2-21)")
+    return polling_peers
 
 async def _mirror_to_melook_hala(*args, **kwargs):
     """Mirroring is disabled by design in the single-destination deployment."""
@@ -4144,12 +4284,12 @@ def _run_forever():
                 else:
                     await client.start()
                 if not getattr(_main_loop, "handlers_registered", False):
-                    await _register_source_handlers()
+                    _main_loop.source_peers = await _register_source_handlers()
                     _main_loop.handlers_registered = True
                 print("✅ البوت متصل وشغّال — بانتظار بوستات جديدة من المصادر...", flush=True)
                 # Use only one Railway worker/replica with this Telegram session.
                 # Both checks are independent of whether any new deals arrive.
-                _health_tasks = []
+                _health_tasks = [asyncio.create_task(_poll_source_messages(_main_loop.source_peers))] if _main_loop.source_peers else []
                 _health_stop = None
                 try:
                     if SERVER_MODE and _env_bool("WATCHDOG_ENABLED", True):
