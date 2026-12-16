@@ -32,10 +32,15 @@ All posts target **one** channel (`TELEGRAM_DESTINATION`), initially **@EgyptDea
 If the direct HTTP expansion cannot verify an Amazon EG destination, the code tries a bounded browser/JavaScript redirect check. Upload `shortlink_browser_resolver.py` alongside the main `.py` file. Only a verified `amazon.eg` URL is accepted; the affiliate tag is then rewritten to `khaled0a2-21`. If a redirect is blocked or requires manual action, the post is skipped with a diagnostic log rather than published with the original link. Set `SHORTLINK_BROWSER_FALLBACK=0` to disable this fallback on Railway. This feature was syntax checked but cannot be guaranteed for sites using CAPTCHAs or other protections.
 
 
-## Telegram source polling safety net
+## Strict fresh-start / no old posts
 
-Push updates are supplemented by per-source polling every 60 seconds. Each source has a checkpoint in `STATE_DIR/source_poll_cursors.json`, so Railway volume must be mounted at `/data` and `STATE_DIR=/data` set. On the first startup of this version only, recover up to 15 posts per source from the preceding 12 hours, processed in chronological order. `NewMessage` and polling are serialized and ASIN dedup remains active. The recovery window and limits can be changed through `SOURCE_INITIAL_BACKFILL_HOURS`, `SOURCE_INITIAL_BACKFILL_LIMIT`, `SOURCE_POLL_INTERVAL_SECONDS`, `SOURCE_POLL_LIMIT`. Keep only one Railway instance per Telegram Session. Logs: `[POLL]`, `[POLL/EVENT]`, `[INCOMING]`.
+- Every deployment/restart takes each source channel's latest message ID BEFORE registering the listener. Messages already present at startup are never posted, even when the Railway volume holds an older cursor.
+- NewMessage processes posts created after startup; the polling safety-net (60 seconds) catches messages missed by live updates.
+- `SOURCE_INITIAL_BACKFILL_HOURS` and `SOURCE_INITIAL_BACKFILL_LIMIT` are intentionally ignored: history recovery is disabled.
+- Logs include `[FRESH START]` and `[POLL]` with each source's baseline.
+- `STATE_DIR=/data` and a mounted Railway volume remain recommended for product dedup, but old source messages are not replayed on restart.
+- Arabic Amazon product screenshots remain real page captures (not mockups); the target crop is adjusted to approximately 1.76:1, closer to the supplied reference, while retaining the current 15% text enlargement, price/seller frames, real product images and caption logic.
 
-## sal7.ly short links (curl fallback)
+## sal7.ly and 3rrood.com
 
-`sal7.ly` is resolved with the existing HTTP redirect parser first. If that does not reach `amazon.eg`, a bounded `curl -L` GET follows the link as the user's successful curl test did. Only an `amazon.eg` final URL is accepted, and the published link is rebuilt from the ASIN with `khaled0a2-21`. Dockerfile installs curl and copies `shortlink_browser_resolver.py` as well. Unresolvable URLs remain skipped, with an explicit log. No source/channel/publishing rule changes.
+Retains the existing HTTP/curl/browser short-link resolution, seller/price checks, Bot API single-destination publishing, and `khaled0a2-21` tag.

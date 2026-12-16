@@ -1633,7 +1633,12 @@ def _amazon_test_improve_text_readability(page, scale=1.15):
     print(f"🔠 تحسين وضوح الخط 15% في {changed} عنصر نصي من صفحة أمازون", flush=True)
 
 def _amazon_test_add_frames(page):
-    """Draw frames around actual Amazon elements; return detected section diagnostics."""
+    """Detect important Amazon regions without drawing visible rectangles.
+
+    We still verify that price / quantity-offer / seller sections exist so the
+    bot can decide whether a screenshot is valid, but the final screenshot must
+    stay natural like the real Amazon page shown in the reference post.
+    """
     js = r"""
     () => {
       document.querySelectorAll('[data-amazon-shot-frame]').forEach(n => n.remove());
@@ -1661,15 +1666,8 @@ def _amazon_test_add_frames(page):
         const width = rect.right - rect.x + 2*padding;
         const height = rect.bottom - rect.y + 2*padding;
         if (width < 20 || height < 12 || width > 470 || height > 200) return null;
-        const frame = document.createElement('div');
-        frame.setAttribute('data-amazon-shot-frame', 'true');
-        Object.assign(frame.style, {
-          position: 'absolute', left: `${left + scrollX}px`,
-          top: `${top + scrollY}px`, width: `${width}px`, height: `${height}px`,
-          border: '3px solid #d62828', boxSizing: 'border-box',
-          pointerEvents: 'none', zIndex: '2147483600'
-        });
-        document.body.appendChild(frame);
+        // IMPORTANT: do not draw any visual frame on the page.
+        // Return only a validated region so detection/cropping still works.
         return {left, top, right: left+width, bottom: top+height};
       };
       const findFirst = sels => {
@@ -1838,7 +1836,7 @@ def _amazon_test_build_clip(page):
     # shrinks everything inside a Telegram bubble. Try to include a little
     # more useful vertical content (up to 810px) without reaching suggestions.
     # No stretching or adding blank padding: take only existing page pixels.
-    target_height=(right-left)/1.88
+    target_height=(right-left)/1.76
     bottom=max(bottom, top+min(target_height, 810))
     bottom=min(bottom, top+810)
     # Respect actual page height if the product section is unusually short.
@@ -1949,8 +1947,9 @@ def _shot_and_price_sync(asin, smid=None):
                 _LAST_EXTRA_DISC[asin] = {}
                 print(f"   ⚠️ [EXTRA OFFERS] {asin}: {type(e).__name__}", flush=True)
 
-            # Exact approved test presentation: Arabic, enlarged original page
-            # text, frames on real price, volume offer and seller/shipper blocks.
+            # Exact approved test presentation: Arabic + clearer real text.
+            # IMPORTANT: no red rectangles in the final screenshot; detection is
+            # internal only so the image keeps the natural Amazon look.
             _amazon_test_apply_clean_view(page)
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(1200)
@@ -1979,13 +1978,13 @@ def _shot_and_price_sync(asin, smid=None):
             if clip is None:
                 raise RuntimeError("Arabic screenshot crop failed: " + " | ".join(crop_errors))
             if not frames.get("price"):
-                # Avoid publishing a product screenshot missing its primary
-                # price highlight. Other frames are optional by page structure.
-                print(f"   ⚠️ [SHOT] {asin}: price frame not found; screenshot unavailable", flush=True)
+                # Avoid publishing a product screenshot missing a detectable
+                # primary price block. Quantity/seller blocks remain optional.
+                print(f"   ⚠️ [SHOT] {asin}: price block not found; screenshot unavailable", flush=True)
                 return None, None, page_price
             shot = page.screenshot(clip=clip, type="jpeg", quality=94)
             print(f"   📸 [AR TEST SHOT] {asin}: {clip['width']:.0f}×{clip['height']:.0f}; "
-                  f"price={frames.get('price')}, qty={frames.get('quantity_offer')}, "
+                  f"natural_page=True, price={frames.get('price')}, qty={frames.get('quantity_offer')}, "
                   f"seller={frames.get('seller')}", flush=True)
             return shot, None, page_price
         except Exception as e:
@@ -3987,8 +3986,8 @@ _message_processing_lock = None
 _seen_source_messages = set()
 _SOURCE_CURSOR_PATH = DATA_DIR / "source_poll_cursors.json"
 _SOURCE_POLL_INTERVAL = max(30, int(os.getenv("SOURCE_POLL_INTERVAL_SECONDS", "60")))
-_SOURCE_INITIAL_HOURS = max(0, int(os.getenv("SOURCE_INITIAL_BACKFILL_HOURS", "12")))
-_SOURCE_INITIAL_LIMIT = max(1, int(os.getenv("SOURCE_INITIAL_BACKFILL_LIMIT", "15")))
+_SOURCE_INITIAL_HOURS = 0  # Strict fresh-start: historical backfill disabled even if old Railway variable is set
+_SOURCE_INITIAL_LIMIT = 0  # Strict fresh-start: no historical messages
 _SOURCE_POLL_LIMIT = max(10, int(os.getenv("SOURCE_POLL_LIMIT", "100")))
 
 
@@ -4008,6 +4007,25 @@ def _source_poll_cursor_save(data):
     tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
     os.replace(tmp, _SOURCE_CURSOR_PATH)
 
+# The launch baseline is taken BEFORE attaching the NewMessage handler.
+# Polling picks up anything posted between that baseline and registration, but
+# no message that already existed when the service started.
+_launch_source_floor = {}
+
+
+async def _baseline_sources_at_launch(peers):
+    cursors = _source_poll_cursor_load()
+    for username, peer in peers.items():
+        latest = await client.get_messages(peer, limit=1)
+        floor = int(latest[0].id) if latest else 0
+        _launch_source_floor[username] = floor
+        _launch_source_floor[int(getattr(peer, "channel_id", 0) or getattr(peer, "user_id", 0) or 0)] = floor
+        # Even if volume contains older cursors, never backfill on a new deploy.
+        cursors[username] = floor
+        print(f"🆕 [FRESH START] @{username}: ignore existing messages <= {floor}; new only", flush=True)
+    _source_poll_cursor_save(cursors)
+    return cursors
+
 
 async def _watched_message_handler(event):
     """Serialize event and polling paths, keeping Amazon/API state consistent."""
@@ -4015,6 +4033,13 @@ async def _watched_message_handler(event):
     if _message_processing_lock is None:
         _message_processing_lock = asyncio.Lock()
     key = (int(event.chat_id or 0), int(event.message.id))
+    # A delayed NewMessage delivery may arrive for a post that predated startup.
+    raw_chat_id = abs(key[0])
+    channel_id = raw_chat_id - 1000000000000 if raw_chat_id >= 1000000000000 else raw_chat_id
+    floor = _launch_source_floor.get(channel_id, -1)
+    if key[1] <= floor:
+        print(f"⏭️ [FRESH START] Old message ignored chat={key[0]} msg={key[1]} floor={floor}", flush=True)
+        return
     async with _message_processing_lock:
         if key in _seen_source_messages:
             print(f"🔁 [POLL/EVENT] Already handled chat={key[0]} msg={key[1]}", flush=True)
@@ -4048,44 +4073,32 @@ class _PolledMessageEvent:
 
 
 async def _poll_source_messages(source_peers):
-    """Check source history as backup when Telegram push updates are missed.
+    """Safety-net polling of NEW messages only, never historical backfill.
 
-    Saves a per-source cursor on the Railway volume; first run processes only a
-    bounded recent window, then proceeds oldest first. No catch-up duplicates.
+    Each deploy/restart calls _baseline_sources_at_launch before registration,
+    resetting cursors to the latest ID already present at launch.
     """
-    import datetime as _dt
     cursors = _source_poll_cursor_load()
     print(f"📡 [POLL] Started: every {_SOURCE_POLL_INTERVAL}s; "
-          f"initial recovery {_SOURCE_INITIAL_HOURS}h / {_SOURCE_INITIAL_LIMIT} posts per source; "
-          f"cursor_file={_SOURCE_CURSOR_PATH}", flush=True)
+          f"historical recovery DISABLED; cursor_file={_SOURCE_CURSOR_PATH}", flush=True)
     while True:
         for username, peer in source_peers.items():
             try:
                 cursor = cursors.get(username)
                 if cursor is None:
-                    # First launch after this feature: recover recent missed posts
-                    # rather than silently baseline to 'now'.
-                    recent = [m async for m in client.iter_messages(peer, limit=max(_SOURCE_INITIAL_LIMIT * 4, 40))]
-                    oldest_allowed = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=_SOURCE_INITIAL_HOURS)
-                    selected = [m for m in recent if m.date and m.date >= oldest_allowed]
-                    selected = list(reversed(selected[:_SOURCE_INITIAL_LIMIT]))
-                    if not selected:
-                        newest = recent[0].id if recent else 0
-                        cursors[username] = newest
-                        _source_poll_cursor_save(cursors)
-                        print(f"📡 [POLL] @{username}: baseline message={newest}; no recent posts", flush=True)
-                        continue
-                    print(f"📡 [POLL] @{username}: initial recovery {len(selected)} posts", flush=True)
-                else:
-                    selected = [m async for m in client.iter_messages(peer, min_id=cursor, reverse=True, limit=_SOURCE_POLL_LIMIT)]
-                    if len(selected) >= _SOURCE_POLL_LIMIT:
-                        print(f"⚠️ [POLL] @{username}: batch reached limit {_SOURCE_POLL_LIMIT}; "
-                              "further posts will be caught next cycle", flush=True)
-                chat = await client.get_entity(peer)
+                    latest = await client.get_messages(peer, limit=1)
+                    cursor = int(latest[0].id) if latest else 0
+                    cursors[username] = cursor
+                    _source_poll_cursor_save(cursors)
+                    print(f"🆕 [POLL] @{username}: no cursor; baseline {cursor}, old posts ignored", flush=True)
+                    continue
+                selected = [m async for m in client.iter_messages(peer, min_id=cursor, reverse=True, limit=_SOURCE_POLL_LIMIT)]
+                if len(selected) >= _SOURCE_POLL_LIMIT:
+                    print(f"⚠️ [POLL] @{username}: batch reached {_SOURCE_POLL_LIMIT}, will catch the rest next cycle", flush=True)
+                chat = await client.get_entity(peer) if selected else None
                 for msg in selected:
-                    # Save cursors after every message, including service/empty posts.
                     if getattr(msg, "action", None) is None and (msg.message or msg.media):
-                        print(f"📥 [POLL] @{username}: checking message_id={msg.id}", flush=True)
+                        print(f"📥 [POLL] @{username}: new message_id={msg.id}", flush=True)
                         await _watched_message_handler(_PolledMessageEvent(msg, chat))
                     cursors[username] = max(cursors.get(username, 0), msg.id)
                     _source_poll_cursor_save(cursors)
@@ -4095,7 +4108,6 @@ async def _poll_source_messages(source_peers):
                 raise
             except Exception as exc:
                 print(f"⚠️ [POLL] @{username}: {type(exc).__name__}: {str(exc)[:250]}", flush=True)
-                # Cursor intentionally unchanged for failed messages.
         await asyncio.sleep(_SOURCE_POLL_INTERVAL)
 
 
@@ -4120,6 +4132,8 @@ async def _register_source_handlers():
     if not valid:
         print("   ⚠️ No accessible source channels were resolved.", flush=True)
         return {}
+    # The baseline must happen before listeners, so old posts are never queued.
+    await _baseline_sources_at_launch(polling_peers)
     client.add_event_handler(_watched_message_handler, events.NewMessage(chats=valid))
     client.add_event_handler(edit_handler, events.MessageEdited(chats=valid))
     if MIRROR_HUNTER_TO_MELOOK:
@@ -4299,8 +4313,8 @@ def _run_forever():
                         threading.Thread(target=_loop_stall_guard,
                                          args=(_pulse, _health_stop),
                                          daemon=True, name="railway-loop-watchdog").start()
-                        _health_tasks = [asyncio.create_task(_loop_pulse(_pulse)),
-                                         asyncio.create_task(_telegram_watchdog())]
+                        _health_tasks.extend([asyncio.create_task(_loop_pulse(_pulse)),
+                                              asyncio.create_task(_telegram_watchdog())])
                     await client.run_until_disconnected()
                 finally:
                     if _health_stop is not None:
