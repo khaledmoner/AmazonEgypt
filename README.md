@@ -44,3 +44,8 @@ If the direct HTTP expansion cannot verify an Amazon EG destination, the code tr
 ## sal7.ly and 3rrood.com
 
 Retains the existing HTTP/curl/browser short-link resolution, seller/price checks, Bot API single-destination publishing, and `khaled0a2-21` tag.
+
+### Telegram post format (December 16 update)
+- When a verified price discount exists: **خصم ممتاز X% على [عنوان المنتج]** 🔥; next line `بسعر Xج بدلاً من Yج✅` with old price struck through; then bold affiliate link.
+- Without a discount: **عرض على [عنوان المنتج]**; next line `بسعر Xج ✅`; then bold affiliate link.
+- This is HTML sent to Telegram; no random promotional opening lines. Multi-product posts use one screenshot of the first product and written sections for every eligible product.

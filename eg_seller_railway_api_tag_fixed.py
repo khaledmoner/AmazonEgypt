@@ -475,29 +475,19 @@ def _amazon_compact_title(title, max_words=6):
 
 
 def build_multi_post(items, tag, uname=None, max_title_words=6):
-    """One compact photo caption for multiple products, sourced from Amazon API.
-
-    All qualifying products retain their prices, discounts and purchase links.
-    Titles only are shortened at word boundaries. No affiliate URLs are cut.
-    """
-    import random
-    lines = [random.choice(load_headlines()), ""]
-    for asin, d in items:
+    """بوست مجمّع: صورة أول منتج فقط، وباقي المنتجات مكتوبة بنفس فورمات البوست العادي."""
+    lines = []
+    for idx, (asin, d) in enumerate(items):
         title = _amazon_compact_title(d.get('title'), max_title_words)
         if not title:
             raise ValueError(f'Amazon returned empty title for {asin}')
-        lines.append(f"⬅️ {_esc(title)}")
-        price_line = f"{random.choice(PRICE_ICONS)} {_fmt_price(d['cur'])} جنيه"
-        if d.get('orig') and d['orig'] > d['cur']:
-            price_line += f"  ({random.choice(DISCOUNT_ICONS)} خصم {d['disc']:.0f}%)"
-        lines.append(price_line)
-        lines.append(f"🔗 {_buy_link(asin, tag, (d or {}).get('seller_id'))}")
-        _rl = _resale_lines(d, asin, tag)
-        if _rl:
-            lines.append(_rl)
-        lines.append("")
+        section_data = dict(d)
+        section_data['title'] = title
+        lines.append(_build_requested_post(asin, tag, section_data))
+        if idx != len(items) - 1:
+            lines.append('')
+            lines.append('')
     return "\n".join(lines).strip()
-
 
 def build_fitting_multi_post(items, tag, uname=None):
     """Fit all Amazon products and links into ONE photo caption, including footer.
@@ -827,74 +817,47 @@ def _buy_link(asin, tag, smid=None):
     """
     return f"https://www.amazon.eg/dp/{asin}?tag=khaled0a2-21"
 
-def build_post_elwyy(asin, tag, data):
-    """فورمات خاص لبوستات Elwyy (منتج منفرد)"""
+def _build_simple_price_quote(data):
+    """الفورمات المطلوب: بسعر Xج بدلاً من Yج المشطوب مع علامة الصح."""
+    cur = data.get('cur')
+    orig = data.get('orig')
+    has_disc = bool(data.get('disc') and orig and cur and orig > cur)
+    cur_txt = f"{_fmt_price(cur)}ج" if cur is not None else '-'
+    if has_disc:
+        orig_txt = f"{_fmt_price(orig)}ج"
+        return f"بسعر {cur_txt} بدلاً من <s>{orig_txt}</s>✅"
+    return f"بسعر {cur_txt} ✅"
+
+
+def _build_requested_post(asin, tag, data):
+    """فورمات البوست المطلوب من المستخدم بدون جمل افتتاحية."""
     lines = []
+    title = _esc((data or {}).get('title') or '')
     disc = data.get('disc') or 0
-    has_disc = bool(disc and data.get('orig') and data['orig'] > data['cur'])
-    # لو الخصم فوق 20% → سطر أول: 💥 خصم X% 💥
-    if has_disc and disc > 20:
-        lines.append(f"💥 خصم {disc:.0f}% 💥")
-    # سطر العرض: 👑 عرض على [اسم مختصر] (من غير إيموجي بعده، والعنوان مش bold)
-    short = data['title']
-    lines.append(f"👑 عرض على {_esc(short)}")
-    lines.append("")
-    # سطر السعر داخل Quote (مع الخصومات الإضافية لو موجودة)
-    lines.append(f"<blockquote>{_build_price_line(data)}</blockquote>")
-    lines.append("")
-    # لينك الشراء (بالـ smid بتاع البائع الأرخص، أو لينك مخصص لو الـ ASIN ليه واحد)
-    _smid = (data or {}).get("seller_id")
-    _buy = _buy_link(asin, tag, _smid)
-    lines.append(f"لينك الشراء: {_buy}")
-    _rl = _resale_lines(data, asin, tag)
-    if _rl:
-        lines.append(_rl)
-    return "\n".join(lines)
-def build_post(asin, tag, data, uname=None):
-    """يبني البوست من بيانات أمازون"""
-    import random
-    # Elwyy: فورمات خاص للمنتجات المنفردة
-    if uname == "elwyy":
-        return build_post_elwyy(asin, tag, data)
-    lines = []
-    has_disc = bool(data['disc'] and data['orig'] and data['orig'] > data['cur'])
-    # القنوات اللي ليها عنوان ثابت → العنوان الثابت بس (من غير جملة ولا سطر خصم بولد)
-    if uname in FIXED_HEADER_SOURCES:
-        lines.append(FIXED_HEADER)
+    cur = data.get('cur')
+    orig = data.get('orig')
+    has_disc = bool(disc and orig and cur and orig > cur)
+    if has_disc:
+        lines.append(f"<b>خصم ممتاز {disc:.0f}% على {title}</b> 🔥")
     else:
-        badge = (data.get("deal_badge") or "").strip()   # وصف العرض من أمازون
-        if badge:
-            # فيه وصف عرض (بادج) → نستخدمه في أول سطر
-            #   لو فيه خصم:  🔥 خصم X% 🏷️ وصف البادج
-            #   لو مفيش خصم: 🏷️ وصف البادج
-            if has_disc:
-                lines.append(f"🔥 <b>خصم {data['disc']:.0f}%</b> 🏷️ {_esc(badge)}")
-            else:
-                lines.append(f"🏷️ {_esc(badge)}")
-        else:
-            # مفيش بادج → الجملة العشوائية زي الأول
-            # بوستات كنز اللي مفيهاش خصم → جملة من الملف الخاص بيها
-            if not has_disc and uname in NODISC_HEADLINE_SOURCES:
-                headline = random.choice(load_headlines_nodisc())
-            else:
-                headline = random.choice(load_headlines())
-            # لو الخصم 25%+ → السطر الأول: 🔥 خصم X% (بولد) + الجملة
-            if data['disc'] and data['disc'] >= 25:
-                lines.append(f"🔥 <b>خصم {data['disc']:.0f}%</b> {headline}")
-            else:
-                lines.append(headline)
-    lines.append(_esc(data['title']))
-    lines.append("")
-    # سطر السعر + الخصم دايماً في blockquote (عن طريق _build_price_line)
-    lines.append(f"<blockquote>{_build_price_line(data)}</blockquote>")
-    lines.append("")
-    _smid2 = (data or {}).get("seller_id")
-    _buy2 = _buy_link(asin, tag, _smid2)
-    lines.append(f"🔗 {_buy2}")
-    _rl = _resale_lines(data, asin, tag)
-    if _rl:
-        lines.append(_rl)
+        lines.append(f"<b>عرض على {title}</b>")
+    lines.append('')
+    lines.append(f"<blockquote>{_build_simple_price_quote(data)}</blockquote>")
+    lines.append('')
+    _smid = (data or {}).get('seller_id')
+    _buy = _buy_link(asin, tag, _smid)
+    lines.append(f"<b>{_esc(_buy)}</b>")
     return "\n".join(lines)
+
+
+def build_post_elwyy(asin, tag, data):
+    return _build_requested_post(asin, tag, data)
+
+
+def build_post(asin, tag, data, uname=None):
+    """يبني البوست من بيانات أمازون بالفورمات المطلوب."""
+    return _build_requested_post(asin, tag, data)
+
 # ============ الإعدادات ============
 API_ID = int(os.getenv("TELEGRAM_API_ID", "0"))
 API_HASH = os.getenv("TELEGRAM_API_HASH", "")
