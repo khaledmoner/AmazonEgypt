@@ -27,11 +27,6 @@ All posts target **one** channel (`TELEGRAM_DESTINATION`), initially **@EgyptDea
 - **Persistent state is essential**: mount a Railway volume at `/data` and set `STATE_DIR=/data` in the service. The record is stored in `forwarder_eg_sent_today.json`; without a volume, redeploys can erase the history. Keep a single Railway replica.
 - **Changes take effect on new posts only**: previous Telegram posts aren't edited or removed. The default `AMAZON_PAGE_FALLBACK=0` is kept.
 
-## Diagnosing posts not being forwarded
+## Short links from deals_me (3rrood.com)
 
-- `Source ready` only means the username was resolved. It does not mean an offer was received or passed the product filters.
-- This version logs `[LISTENING]` after registering new-message listeners. Postings before this moment are **not** backfilled.
-- For any **new** source message after `[LISTENING]`, search Deploy Logs for `[INCOMING]` and the following reason (`skipped`, `duplicate`, API, screenshot, send error).
-- If source messages appear on Telegram but there are no `[INCOMING]` records, check that the reading Telegram account in `TELEGRAM_SESSION` has joined/access to the sources, that the new posts happened after the listener started, and that the service stayed connected.
-- If `[INCOMING]` exists but publication does not happen, inspect the exact filter/error lines for that message. Do not disable resale, eligibility or deduplication solely to force publication.
-- Ensure `ACTIVE_SOURCES=all` (or explicitly list all four sources) in Railway Variables. The Bot Token is for publishing only.
+If the direct HTTP expansion cannot verify an Amazon EG destination, the code tries a bounded browser/JavaScript redirect check. Upload `shortlink_browser_resolver.py` alongside the main `.py` file. Only a verified `amazon.eg` URL is accepted; the affiliate tag is then rewritten to `khaled0a2-21`. If a redirect is blocked or requires manual action, the post is skipped with a diagnostic log rather than published with the original link. Set `SHORTLINK_BROWSER_FALLBACK=0` to disable this fallback on Railway. This feature was syntax checked but cannot be guaranteed for sites using CAPTCHAs or other protections.

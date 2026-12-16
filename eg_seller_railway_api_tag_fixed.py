@@ -170,7 +170,7 @@ def _get_product_api(asin):
                 return (not c) or c == "new" or "جديد" in c
             def _is_resale_listing(_l):
                 _mn = ((_l.get("merchantInfo", {}) or {}).get("name") or "").strip().lower()
-                return any(x in _mn for x in ("resale", "renewed", "refurb", "used", "ريسيل", "مستعمل", "مجدد", "مجدّد"))
+                return "resale" in _mn or "ريسيل" in _mn
             def _is_subscribe(_l):
                 t = _l.get("type")
                 if isinstance(t, dict):
@@ -197,9 +197,24 @@ def _get_product_api(asin):
                 except Exception:
                     pass
             else:
-                # No eligible NEW listing. Never fall back to a resale/used offer.
-                print(f"   ⏭️ {asin}: no eligible NEW non-resale offer; skipped", flush=True)
-                return None
+                L = (_all_listings or [{}])[0]
+            # نكتشف عرض أمازون ريسيل (بائعه "Amazon Resale") لو موجود
+            resale_info = None
+            for _l in _all_listings:
+                _mi = _l.get("merchantInfo", {}) or {}
+                _mn = (_mi.get("name") or "").strip().lower()
+                if "resale" in _mn or "ريسيل" in _mn:
+                    _rp = _listing_price(_l)
+                    if _rp:
+                        # نجيب نوت الحالة (conditionNote) من عرض الريسيل
+                        _cond = _l.get("condition") or {}
+                        _note = ""
+                        if isinstance(_cond, dict):
+                            _note = (_cond.get("conditionNote") or "").strip()
+                        resale_info = {"price": _rp,
+                                       "seller_id": (_mi.get("id") or "").strip(),
+                                       "note": _note}
+                    break
             po = L.get("price", {})
             _money = po.get("money", {}) or {}
             cur = _money.get("amount")
@@ -264,7 +279,7 @@ def _get_product_api(asin):
                     "seller_is_amazon": seller_is_amazon,
                     "fulfilled_by_amazon": fulfilled_by_amazon,
                     "deal_badge": deal_badge,
-                    "resale": None,
+                    "resale": resale_info,
                     "seller_id": seller_id,
                     "_offer_raw": L}
         except Exception as e:
@@ -359,12 +374,6 @@ def _scrape_product_page(asin):
             # Only explicit fulfilled-by-Amazon text is accepted for Amazon-only sources.
             import html as _html
             merchant_blob = _html.unescape(merchant_blob)
-            # Page fallback must also fail closed on used / resale buy boxes.
-            _condition_blurb = " ".join(str(result.get(k) or "") for k in
-                ("merchant", "merchantInfo", "merchantBox", "soldBy", "buyBox"))
-            if re.search(r"(?i)(?:amazon\s+resale|amazon\s+renewed|\brefurbished\b|\bused\s*[-:]|ريسيل|مستعمل|مجد[دّ])", _condition_blurb):
-                print(f"   ⏭️ {asin}: resale/used Amazon page offer skipped", flush=True)
-                return None
             seller_amazon = bool(re.search(r'(?i)(?:amazon\.eg|amazon egypt|يباع بواسطة\s*أمازون|البائع\s*أمازون|sold by\s*amazon)', merchant_blob))
             shipping_amazon = bool(re.search(r'(?i)(?:ships from\s*amazon|dispatches from\s*amazon|fulfilled by amazon|الشحن من\s*أمازون|يشحن من\s*أمازون|تشحن من\s*أمازون|المُرسل من\s*أمازون)', merchant_blob)) or ('amazon' in str(result.get('shipsFrom') or '').lower() and bool(result.get('soldBy')))
             # A text mention of Amazon somewhere else on the page is NOT adequate proof.
@@ -483,6 +492,9 @@ def build_multi_post(items, tag, uname=None, max_title_words=6):
             price_line += f"  ({random.choice(DISCOUNT_ICONS)} خصم {d['disc']:.0f}%)"
         lines.append(price_line)
         lines.append(f"🔗 {_buy_link(asin, tag, (d or {}).get('seller_id'))}")
+        _rl = _resale_lines(d, asin, tag)
+        if _rl:
+            lines.append(_rl)
         lines.append("")
     return "\n".join(lines).strip()
 
@@ -743,8 +755,39 @@ def _short_title(title, max_words=7):
         t = " ".join(words[:max_words])
     return t.strip()
 def _resale_lines(data, asin, tag):
-    """Resale / used / renewed offers are disabled for this channel."""
-    return ""
+    """لو المنتج متاح في أمازون ريسيل، يرجّع السطور اللي تتحط تحت اللينك الأساسي.
+       (سطر فاضي + 🔥 متوفر في أمازون ريسيل + السعر + لينك الريسيل). وإلا سلسلة فاضية.
+       شرط: الريسيل لازم يكون أرخص من السعر العادي بـ 3% على الأقل."""
+    r = (data or {}).get("resale")
+    if not r or not r.get("price"):
+        return ""
+    price = r["price"]
+    # الريسيل لازم يكون أرخص من العادي بـ 3% على الأقل (عشان الخصومات الكبيرة
+    # ممكن تخلّي العادي أرخص من الريسيل أو مساوي له)
+    _cur = (data or {}).get("cur")
+    if _cur and price:
+        _gap = (_cur - price) / _cur * 100
+        if _gap < 3:
+            return ""   # الريسيل مش أرخص كفاية → مانعرضهوش
+    smid = r.get("seller_id")
+    link = f"https://www.amazon.eg/dp/{asin}?tag=khaled0a2-21"
+    if smid:
+        link += f"&smid={smid}"
+    # في وضع HTML نهرّب & عشان الـ parser مايكسرش اللينك
+    link = link.replace("&", "&amp;")
+    # نفرمت السعر زي باقي البوست
+    try:
+        p = f"{float(price):,.0f}"
+    except Exception:
+        p = str(price)
+    out = (f"\n\n🔥 متوفر في أمازون ريسيل\n"
+           f"<blockquote>💰السعر : {p} جنيه</blockquote>\n\n"
+           f"{link}")
+    # سطر حالة منتج الريسيل (النوت اللي بتيجي من أمازون) لو موجودة
+    _note = (r.get("note") or "").strip()
+    if _note:
+        out += f"\n\nحالة منتج الريسيل : {_esc(_note)}"
+    return out
 
 # ═══ لينكات مخصصة لبعض المنتجات (ASIN → لينك مكتوب بشكل معين) ═══
 # الملف: custom_links.txt جنب البوت. كل سطر: ASIN<تاب أو مسافات>اللينك
@@ -803,6 +846,9 @@ def build_post_elwyy(asin, tag, data):
     _smid = (data or {}).get("seller_id")
     _buy = _buy_link(asin, tag, _smid)
     lines.append(f"لينك الشراء: {_buy}")
+    _rl = _resale_lines(data, asin, tag)
+    if _rl:
+        lines.append(_rl)
     return "\n".join(lines)
 def build_post(asin, tag, data, uname=None):
     """يبني البوست من بيانات أمازون"""
@@ -845,6 +891,9 @@ def build_post(asin, tag, data, uname=None):
     _smid2 = (data or {}).get("seller_id")
     _buy2 = _buy_link(asin, tag, _smid2)
     lines.append(f"🔗 {_buy2}")
+    _rl = _resale_lines(data, asin, tag)
+    if _rl:
+        lines.append(_rl)
     return "\n".join(lines)
 # ============ الإعدادات ============
 API_ID = int(os.getenv("TELEGRAM_API_ID", "0"))
@@ -2712,15 +2761,13 @@ async def get_page_screenshot(url):
     """سكرين شوت لصفحة كاملة (بحث/عرض) — أطول شوية عشان تبان النتايج"""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_EXECUTOR, _screenshot_sync, url, True, True)
-# ============ منع التكرار بالـ ASIN — سجل مستمر على STATE_DIR ============
+# ============ منع التكرار (بالوقت — 8 ساعات) ============
 SENT_TODAY_FILE = str(DATA_DIR / "forwarder_eg_sent_today.json")
-# Persistent per-ASIN dedup across ALL four source channels and redeploys.
-# Set PRODUCT_DEDUP_DAYS in Railway to adjust (default 30 days).
-DEDUP_HOURS = max(1, int(os.getenv("PRODUCT_DEDUP_DAYS", "30"))) * 24
+DEDUP_HOURS = 8   # نفس المنتج مايتبعتش تاني على نفس القناة إلا بعد كام ساعة
 def _now_ts():
     return time.time()
 def load_sent_today():
-    """Load cross-source ASIN/promotion keys, retained for PRODUCT_DEDUP_DAYS."""
+    """يرجّع قاموس {مفتاح: وقت آخر إرسال} — بيشيل القديم (أكبر من DEDUP_HOURS)"""
     try:
         with open(SENT_TODAY_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -2893,6 +2940,15 @@ def _resolve_any_url(url):
                 if _amazon_host(url):
                     break
         if not _public_http_url(url):
+            print(f"   ⚠️ [SHORTLINK] invalid destination: {original[:90]}", flush=True)
+            return original
+        # Some affiliate shorteners deliver the destination only after client-side JS.
+        # Browser fallback is restricted to this observed domain, and the helper
+        # will return ONLY an authenticated amazon.eg URL (never arbitrary sites).
+        if not _amazon_host(url) and (_urlparse(original).hostname or '').lower().rstrip('.') in ('3rrood.com', 'www.3rrood.com') and _env_bool('SHORTLINK_BROWSER_FALLBACK', True):
+            url = _resolve_shortlink_in_browser(original) or original
+        if not _amazon_host(url):
+            print(f"   ⚠️ [SHORTLINK] not resolved to Amazon: {original[:80]} (HTTP endpoint: {url[:85]})", flush=True)
             return original
         if original != url:
             print(f"   🔓 فك اختصار: {original[:75]} → {url[:115]}", flush=True)
@@ -2904,7 +2960,32 @@ def _resolve_any_url(url):
         return url
     except Exception as e:
         print(f"   ⚠️ فشل فك الرابط {original[:65]}: {type(e).__name__}: {str(e)[:65]}", flush=True)
+        if (_urlparse(original).hostname or '').lower().rstrip('.') in ('3rrood.com', 'www.3rrood.com') and _env_bool('SHORTLINK_BROWSER_FALLBACK', True):
+            result = _resolve_shortlink_in_browser(original)
+            if result:
+                return result
         return original
+
+def _resolve_shortlink_in_browser(url):
+    """Last-chance JS redirect resolver, separate bounded process to avoid sync Playwright/event loop conflicts."""
+    import subprocess
+    helper = BASE_DIR / 'shortlink_browser_resolver.py'
+    if not helper.is_file():
+        print('   ⚠️ [SHORTLINK] Browser helper missing; cannot resolve JavaScript redirect', flush=True)
+        return None
+    print(f'   🌐 [SHORTLINK] trying browser redirect: {url[:90]}', flush=True)
+    try:
+        result = subprocess.run([_sys.executable, str(helper), url],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, timeout=24, check=False)
+        candidate = result.stdout.strip().splitlines()[-1].strip() if result.stdout.strip() else ''
+        if result.returncode == 0 and _amazon_host(candidate) and _public_http_url(candidate):
+            print(f'   ✅ [SHORTLINK] browser resolved Amazon destination: {candidate[:110]}', flush=True)
+            return candidate
+        print(f'   ⚠️ [SHORTLINK] browser could not verify Amazon destination: {(result.stderr or "no redirect")[-130:]}', flush=True)
+    except Exception as ex:
+        print(f'   ⚠️ [SHORTLINK] browser fallback failed: {type(ex).__name__}: {str(ex)[:95]}', flush=True)
+    return None
 
 def extract_asin(url):
     # The HTTP destination must be a genuine amazon.eg host before any ASIN extraction.
@@ -3448,17 +3529,13 @@ async def handler(event):
         dedup_base = f"promo:{pm.group(1)}"
     elif fmc:
         dedup_base = f"fmc:{fmc.group(1)}"
-    elif len(all_asins) > 1:
-        # Combination identity is deterministic across sources. Individual ASINs
-        # are independently reserved below; no duplicate item enters a bundle.
-        dedup_base = "multi:" + ":".join(sorted({a.upper() for a in all_asins}))
     elif asin:
-        dedup_base = asin.upper()
+        dedup_base = asin
     else:
         dedup_base = f"msg:{uname}:{msg.id}"
     # القنوات الهدف:
     #  - لو المصدر في SOURCE_TARGETS → قنواته المحددة بس (زي دينا → حلا + ملوك)
-    #  - غير كده: قناة النشر المحددة في Railway فقط
+    #  - غير كده: EgyptOffersHunter (+ هالة لو في HALA_ALLOWED_SOURCES)
     if uname in SOURCE_TARGETS:
         channels = list(SOURCE_TARGETS[uname])
     else:
@@ -3496,11 +3573,8 @@ async def handler(event):
     # القنوات اللي هنبعت عليها فعلاً = اللي حجزناها
     channels = [c for c, k in reserved]
     _reserved_keys = {c: k for c, k in reserved}
-    _extra_product_keys = []
     def _release_all():
         for _c, _k in reserved:
-            release_key(_k)
-        for _k in _extra_product_keys:
             release_key(_k)
     # نبني البوست من بيانات أمازون
     # لو البوست فيه لينكات عروض (promotion) → نبني بوست عرض من الصفحة
@@ -3571,14 +3645,6 @@ async def handler(event):
             if _bp:
                 print(f"      ⏭️ {a}: براند {_bp} والسعر {d['cur']:,.0f} — اتشال")
                 continue                 # فلتر البراند المحدود السعر
-            # Dedup EACH item in a multi-product post (not just the first ASIN).
-            # Atomic reservation avoids the same product arriving simultaneously
-            # from another of the four source channels.
-            product_key = f"{a.upper()}:{channels[0]}"
-            if not await reserve_key_safe(product_key):
-                print(f"      🔁 {a}: already sent/reserved within {DEDUP_HOURS//24} days — skipped")
-                continue
-            _extra_product_keys.append(product_key)
             items.append((a, d))
             if is_women_clothing(d):
                 is_women = True          # لو فيه منتج نسائي واحد → استثني Hala
@@ -3594,7 +3660,12 @@ async def handler(event):
             print(f"   ✏️ اتبنى بوست بـ {len(items)} منتج (من {len(all_asins)})")
             if is_women and WOMEN_CLOTHING_EXCLUDE:
                 print(f"   👗 فيه ملابس نسائية — مش هيتبعت على {', '.join(WOMEN_CLOTHING_EXCLUDE)}")
-            # Every included product was reserved atomically before building.
+            # نحجز كل منتجات البوست المجمّع (لكل قناة) عشان مايتكرروش لوحدهم بعدين
+            for _a, _ in items:
+                if _a == dedup_base:
+                    continue          # ده المفتاح الأساسي المحجوز أصلاً
+                for _c in channels:
+                    reserve_key(f"{_a}:{_c}")
         else:
             print(f"   ⏭️ مفيش منتج مطابق للشروط — مش هنبعته")
             _release_all()
@@ -3829,8 +3900,6 @@ async def handler(event):
                 release_key(chan_key)
     # لو مفعّل والبوست راح Hunter → ننقل نفس البوست المبني والسكرين شوت لملوك وحلا
     # (مش النص وصورة المصدر الأصلي — البوست بتاعنا اللي راح Hunter)
-    if not sent_ok:
-        _release_all()  # Don't block items whose send failed.
     if MIRROR_HUNTER_TO_MELOOK and hunter_sent_ok:
         await _mirror_to_melook_hala(new_text, shot, msg, single_caption_only=bool(multi_items))
 SOURCE_CHANNELS = list(SOURCES.keys())
@@ -3845,7 +3914,7 @@ SUBST_TO_ORIGINAL = {}    # {"@NewChannel": "@OriginalChannel"} — نعامل �
 FIRST_FOUR = []
 
 def _ask_active_sources():
-    """New deployment runs with all configured sources, no interactive prompts."""
+    """New deployment runs with all four configured sources, no interactive prompts."""
     global ACTIVE_SOURCES, MIRROR_HUNTER_TO_MELOOK
     ACTIVE_SOURCES = {k.lstrip('@').lower() for k in SOURCES}
     MIRROR_HUNTER_TO_MELOOK = False
@@ -3912,8 +3981,6 @@ async def _register_source_handlers():
     if not valid:
         print("   ⚠️ No accessible source channels were resolved.", flush=True)
         return
-    print(f"📡 [LISTENING] NewMessage active on {len(valid)} source channel(s). "
-          "Only messages arriving AFTER listener registration are processed.", flush=True)
     client.add_event_handler(_watched_message_handler, events.NewMessage(chats=valid))
     client.add_event_handler(edit_handler, events.MessageEdited(chats=valid))
     if MIRROR_HUNTER_TO_MELOOK:
